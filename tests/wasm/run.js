@@ -2,7 +2,8 @@
 //
 //   node run.js miser-worker.js WORLD.mir...
 //
-// world.lisp has the operations these tests call; run.sh builds the worlds.
+// world.lisp has the operations these tests call; run.sh builds the worlds. The tests of
+// octets are in octets.js.
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -13,14 +14,16 @@ const [vm, ...worlds] = process.argv.slice(2);
 const createMiser = require(path.resolve(vm));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// A worker's worth of state: a new jsBridge, a new VM with the world.
-async function load(world) {
+// A worker's worth of state: a new jsBridge, a new VM with the world. ATTACH: jsBridge may
+// use the VM's memory.
+async function load(world, { attach = true } = {}) {
   for (const file of ['js-bridge.js', 'web-worker.js']) {
     const full = path.join(__dirname, '../../js', file);
     delete require.cache[full];
     require(full);
   }
   const miser = await createMiser({ hostFunctions: jsBridge.hostFunctions });
+  if (attach) jsBridge.attach(miser);
   miser.boot(fs.readFileSync(world));
   assert.equal(miser.call('bridge-world:start', ''), 'miser');
   const messages = []; // the results Lisp got
@@ -29,12 +32,14 @@ async function load(world) {
     return miser.call('bridge-world:entry', text);
   };
   jsBridge.connect(deliver);
+  const entry = (name, args) =>
+    JSON.parse(miser.call('bridge-world:entry', JSON.stringify({ kind: 'call', id: 'x', op: name, args })));
   const op = (name, args) => {
-    const answer = JSON.parse(miser.call('bridge-world:entry', JSON.stringify({ kind: 'call', id: 'x', op: name, args })));
+    const answer = entry(name, args);
     assert.equal(answer.ok, true, JSON.stringify(answer));
     return answer.value;
   };
-  return { miser, op, messages, deliver, bridge: jsBridge, host: webWorkerHost };
+  return { miser, entry, op, messages, deliver, world, bridge: jsBridge, host: webWorkerHost };
 }
 
 const tests = {
@@ -209,6 +214,8 @@ const tests = {
     for (const name of ['', 'bridge.x', undefined]) assert.throws(() => bridge.register(name, () => 1), TypeError);
     assert.throws(() => bridge.register('x', 'not a function'), TypeError);
   },
+
+  ...require('./octets.js')(load),
 };
 
 (async () => {

@@ -47,6 +47,23 @@ and returns the JSON text of what that returns."
     (ok (equal '("rang") results))
     (ok (null (bridge:pending-calls :bridge bridge)))))
 
+(deftest octets-without-the-memory-of-the-vm
+  ;; On Miser they are copied from and to its memory: tests/wasm/. Elsewhere, and in a
+  ;; worker that does not attach the VM, they are in the text.
+  (let ((request nil))
+    (let ((bridge (host-bridge (lambda (name text)
+                                 (declare (ignore name))
+                                 (setf request text)
+                                 (object "ok" t "value" 1 "octets" #("AQI="))))))
+      #-miser (ng (bridge:bridge-octets-p bridge))
+      #-miser
+      (multiple-value-bind (value octets)
+          (bridge:js-call "f" :null :bridge bridge
+                          :octets (list (coerce '(255) '(vector (unsigned-byte 8)))))
+        (ok (= 1 value))
+        (ok (equalp '(#(1 2)) octets))
+        (ok (equalp #("/w==") (gethash "octets" request)))))))
+
 (deftest a-host-call-that-fails-is-a-js-call-error
   (let ((bridge (miser:make-miser-bridge
                  :host-call (lambda (name text)

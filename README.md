@@ -2,7 +2,7 @@
 
 [`js-bridge-protocol`](https://github.com/egao1980/js-bridge-protocol) on [Miser](https://github.com/egao1980/miser) in a web worker: the bridge between a Common Lisp image in WebAssembly and the JavaScript around it. It has two halves:
 
-- **Lisp**: `miser-bridge`, whose `bridge-call` is `(miser-sys:host-call "js-bridge" text)`.
+- **Lisp**: `miser-bridge`, whose `bridge-call` is `(miser-sys:host-call "js-bridge" text)`, and which moves octets straight between Lisp vectors and JavaScript through the VM's memory.
 - **JavaScript**: [`js/js-bridge.js`](js/js-bridge.js), the one host function that calls every registered function by name, and [`js/web-worker.js`](js/web-worker.js), the functions that [`cl-stack-web-worker`](https://github.com/egao1980/cl-stack-web-worker) calls (`timer.set`, `console.log`, `config.get`).
 
 An application depends on `cl-stack-web-worker`, which takes this backend on Miser. A demo that runs in a browser: [cl-stack-demos `harness/web-worker-app/`](https://github.com/egao1980/cl-stack-demos/tree/main/harness/web-worker-app). The contract: [js-bridge.md](https://github.com/egao1980/cl-stack/blob/main/docs/capabilities/js-bridge.md).
@@ -15,7 +15,7 @@ importScripts('miser-worker.js', 'js/js-bridge.js', 'js/web-worker.js');
 webWorkerHost.config = { greeting: 'Hello' };                     // what config.get returns
 jsBridge.register('page.origin', () => self.location.origin);     // your own functions
 
-const miser = await createMiser({ hostFunctions: jsBridge.hostFunctions });
+const miser = jsBridge.attach(await createMiser({ hostFunctions: jsBridge.hostFunctions }));
 miser.boot(world);                                                // the bytes of the .mir file
 miser.call('my-app:start', '');
 jsBridge.connect((text) => miser.call('my-app:entry', text));     // later results
@@ -41,15 +41,34 @@ Without the facade, set the bridge yourself when the world starts:
 | throws | `js-call-error` with the error's name and message | the same, and nothing is pending |
 | registered with `{ async: true }` | fails: it answers later | what it emits, or its promise's value |
 
-For `js-call-async`, FN's second argument is the call:
+FN's second argument is the call. `call.octets` is always there; the rest is for `js-call-async`:
 
 | | |
 |---|---|
-| `call.emit(value, { more })` | a result; `more: true` keeps the call open |
+| `call.octets` | the octet vectors Lisp sent along, an array of `Uint8Array` |
+| `call.emit(value, { more, octets })` | a result; `more: true` keeps the call open |
 | `call.fail(error)` | the last result, a failure |
 | `call.signal` | an `AbortSignal`: aborted when Lisp cancels the call. `fetch(url, { signal: call.signal })` |
 
 `jsBridge.openCalls()` lists the ids of the calls with results to come.
+
+## Octets
+
+```js
+jsBridge.register('image.invert', (args, { octets: [pixels] }) =>
+  jsBridge.withOctets({ width: args.width }, [pixels.map((octet) => 255 - octet)]));
+```
+
+```lisp
+(js-call "image.invert" args :octets (list pixels))    ; => the value, (inverted)
+```
+
+- `jsBridge.attach(miser)` lets octets skip the JSON. Without it they still arrive, as base64, which costs one to two seconds per MiB instead of milliseconds.
+- `call.octets` are copies and belong to the function. What a function sends is not copied until Lisp takes it: do not change it before then. A function that reuses a buffer sends `buffer.slice()`.
+- Lisp allocates the vectors it receives, and the garbage collector frees them; there is no `malloc`. Lisp keeps a vector in place and alive while JavaScript copies.
+- The VM's memory may grow at any allocation, and `HEAPU8` is then another array. The bridge reads it anew for each copy; do the same in your own code, and never keep a view of it.
+- One vector of 768 MiB works both ways (the largest tried). The VM has 2 GiB in all: an answer that does not fit is a `storage-condition` in Lisp, the octets are forgotten on both sides, and the world goes on.
+- `jsBridge.keptOctets()` counts the octets that still wait here for Lisp: 0 when nothing is on its way.
 
 ## A system with a JavaScript half
 
