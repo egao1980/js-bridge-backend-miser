@@ -15,7 +15,7 @@ importScripts('miser-worker.js', 'js/js-bridge.js', 'js/web-worker.js');
 webWorkerHost.config = { greeting: 'Hello' };                     // what config.get returns
 jsBridge.register('page.origin', () => self.location.origin);     // your own functions
 
-const miser = jsBridge.attach(await createMiser({ hostFunctions: jsBridge.hostFunctions }));
+const miser = await createMiser(jsBridge.vmOptions({ print: (line) => console.log(line) }));
 miser.boot(world);                                                // the bytes of the .mir file
 miser.call('my-app:start', '');
 jsBridge.connect((text) => miser.call('my-app:entry', text));     // later results
@@ -63,7 +63,8 @@ jsBridge.register('image.invert', (args, { octets: [pixels] }) =>
 (js-call "image.invert" args :octets (list pixels))    ; => the value, (inverted)
 ```
 
-- `jsBridge.attach(miser)` lets octets skip the JSON. Without it they still arrive, as base64, which costs one to two seconds per MiB instead of milliseconds.
+- Octets skip the JSON when the bridge knows the VM. `createMiser(jsBridge.vmOptions(options))` is the one form that needs nothing more: `vmOptions` returns a copy of the options for `createMiser` (`print`, `printErr`, your own `hostFunctions`, or none) with the bridge's host functions in it, and `createMiser` makes that object the VM. For a VM that exists already there is `jsBridge.attach(miser)`.
+- Without either, octets still arrive, as base64, which costs one to two seconds per MiB instead of milliseconds. The first time that happens the bridge says so with one `console.warn`. An application that moves no octets sees no warning.
 - `call.octets` are copies and belong to the function. What a function sends is not copied until Lisp takes it: do not change it before then. A function that reuses a buffer sends `buffer.slice()`.
 - Lisp allocates the vectors it receives, and the garbage collector frees them; there is no `malloc`. Lisp keeps a vector in place and alive while JavaScript copies.
 - The VM's memory may grow at any allocation, and `HEAPU8` is then another array. The bridge reads it anew for each copy; do the same in your own code, and never keep a view of it.
@@ -91,5 +92,12 @@ When `js-bridge.js` is not loaded, or the VM has no host, `bridge-call` signals 
 - `cl-repo test`: the Lisp side on any Lisp, with a Lisp function in the place of `host-call`.
 - [`tests/wasm/run.sh`](tests/wasm/run.sh): both halves on Miser's VM for a web worker under Node.js, in a whole world and in one stripped to level 3. It needs a built Miser checkout; its head says how. Not in CI.
 - In a browser: the demo.
+
+## Changes
+
+### 0.3.0
+
+- `jsBridge.vmOptions(options)` makes the options for `createMiser`, and octets go straight to and from the VM's memory without `attach`.
+- One warning on the console when octets cross as base64.
 
 License: MIT

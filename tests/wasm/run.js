@@ -14,16 +14,16 @@ const [vm, ...worlds] = process.argv.slice(2);
 const createMiser = require(path.resolve(vm));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// A worker's worth of state: a new jsBridge, a new VM with the world. ATTACH: jsBridge may
-// use the VM's memory.
-async function load(world, { attach = true } = {}) {
+// A worker's worth of state: a new jsBridge, a new VM with the world. VM makes the VM for
+// jsBridge; this one lets it use the VM's memory.
+const withOptions = (bridge) => createMiser(bridge.vmOptions());
+async function load(world, { vm = withOptions } = {}) {
   for (const file of ['js-bridge.js', 'web-worker.js']) {
     const full = path.join(__dirname, '../../js', file);
     delete require.cache[full];
     require(full);
   }
-  const miser = await createMiser({ hostFunctions: jsBridge.hostFunctions });
-  if (attach) jsBridge.attach(miser);
+  const miser = await vm(jsBridge, createMiser);
   miser.boot(fs.readFileSync(world));
   assert.equal(miser.call('bridge-world:start', ''), 'miser');
   const messages = []; // the results Lisp got

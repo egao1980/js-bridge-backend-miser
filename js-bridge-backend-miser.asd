@@ -1,5 +1,5 @@
 (defsystem "js-bridge-backend-miser"
-  :version "0.2.0"
+  :version "0.3.0"
   :description "js-bridge-protocol on Miser in a web worker: the bridge over MISER-SYS:HOST-CALL and its JavaScript half (function registry, later results, timers, console, page configuration)"
   :author "Nikolai Matiushev"
   :license "MIT"

@@ -37,6 +37,15 @@ function grow(miser) {
   assert.ok(miser.HEAPU8.length > 0);
 }
 
+// What console.warn gets while RUN runs.
+async function warningsOf(run) {
+  const { warn } = console;
+  const calls = [];
+  console.warn = Object.assign((line) => calls.push(line), { calls });
+  try { await run(); } finally { console.warn = warn; }
+  return calls;
+}
+
 module.exports = (load) => ({
   async 'octets: both ways, none, one, several, an empty one'({ op, bridge, miser }) {
     assert.equal(op('moves-octets'), true);
@@ -195,24 +204,71 @@ module.exports = (load) => ({
     assert.deepEqual([op('results'), bridge.keptOctets()], [[], 0]);
   },
 
-  async 'octets: without attach they are base64, and arrive all the same'({ world }) {
-    const { op, bridge, messages } = await load(world, { attach: false });
-    assert.equal(op('moves-octets'), false);
-    bridge.register('echo', (args, call) => {
-      call.octets.forEach((bytes, k) => isPattern(bytes, [300, 0, 1][k], k));
-      return bridge.withOctets(args, call.octets);
+  async 'octets: without the VM they are base64, arrive all the same, and one warning says so'({ world }) {
+    const { op, bridge, messages } = await load(world, {
+      vm: (bridge, createMiser) => createMiser({ hostFunctions: bridge.hostFunctions }),
     });
-    const want = [pattern(300), pattern(0, 1), pattern(1, 2)].map(described);
-    assert.deepEqual(op('octets', { fn: 'echo', args: 1, lengths: [300, 0, 1] }).octets, want);
-    op('call-later', { fn: 'echo', args: 1, key: 'l', lengths: [300, 0, 1] });
-    await sleep(5);
-    assert.deepEqual(op('results'), [['l', 1, want]]);
-    assert.equal(typeof messages[0].octets[0], 'string');
-    assert.equal(bridge.keptOctets(), 0);
+    const warnings = await warningsOf(async () => {
+      assert.equal(op('moves-octets'), false);
+      bridge.register('echo', (args, call) => {
+        call.octets.forEach((bytes, k) => isPattern(bytes, [300, 0, 1][k], k));
+        return bridge.withOctets(args, call.octets);
+      });
+      op('octets', { fn: 'echo', args: 1, lengths: [] });
+      assert.deepEqual(console.warn.calls, [], 'no octets, no warning');
+      const want = [pattern(300), pattern(0, 1), pattern(1, 2)].map(described);
+      assert.deepEqual(op('octets', { fn: 'echo', args: 1, lengths: [300, 0, 1] }).octets, want);
+      assert.equal(console.warn.calls.length, 1);
+      op('call-later', { fn: 'echo', args: 1, key: 'l', lengths: [300, 0, 1] });
+      await sleep(5);
+      assert.deepEqual(op('results'), [['l', 1, want]]);
+      assert.equal(typeof messages[0].octets[0], 'string');
+      assert.equal(bridge.keptOctets(), 0);
+    });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /base64.*vmOptions.*attach/);
   },
 
-  async 'octets: attach wants the VM'({ bridge, miser }) {
+  async 'octets: the warning comes for octets that only JavaScript sends, too'({ world }) {
+    const { op, bridge } = await load(world, {
+      vm: (bridge, createMiser) => createMiser({ hostFunctions: bridge.hostFunctions }),
+    });
+    const warnings = await warningsOf(async () => {
+      bridge.register('give', () => bridge.withOctets(null, [pattern(10)]));
+      for (let i = 0; i < 3; i++) assert.deepEqual(op('octets', { fn: 'give' }).octets, [described(pattern(10))]);
+    });
+    assert.equal(warnings.length, 1);
+  },
+
+  async 'octets: a VM from vmOptions needs no attach, and keeps its other options'({ world }) {
+    const lines = [];
+    const options = { print: (line) => lines.push(line), hostFunctions: { mine: () => 'yes', 'js-bridge': null } };
+    let given;
+    const { op, bridge, miser } = await load(world, {
+      vm: (bridge, createMiser) => createMiser(given = bridge.vmOptions(options)),
+    });
+    assert.equal(miser, given, 'createMiser makes the object it is given the VM');
+    assert.deepEqual(Object.keys(options.hostFunctions), ['mine', 'js-bridge'], 'the options are not changed');
+    assert.equal(options.hostFunctions['js-bridge'], null);
+    assert.equal(miser.print, options.print);
+    assert.equal(miser.hostFunctions.mine(), 'yes');
+    const warnings = await warningsOf(async () => {
+      assert.equal(op('moves-octets'), true);
+      bridge.register('echo', (args, call) => bridge.withOctets(args, call.octets));
+      assert.deepEqual(op('octets', { fn: 'echo', lengths: [1000] }).octets, [described(pattern(1000))]);
+      grow(miser);
+      assert.deepEqual(op('octets', { fn: 'echo', lengths: [1000] }).octets, [described(pattern(1000))]);
+    });
+    assert.deepEqual(warnings, []);
+  },
+
+  async 'octets: attach is for a VM that was made without vmOptions'({ world }) {
+    const { op, bridge, miser } = await load(world, {
+      vm: async (bridge, createMiser) => bridge.attach(await createMiser({ hostFunctions: bridge.hostFunctions })),
+    });
+    assert.equal(op('moves-octets'), true);
     assert.equal(bridge.attach(miser), miser);
     assert.throws(() => bridge.attach({}), /HEAPU8/);
+    assert.equal(op('moves-octets'), true);
   },
 });
